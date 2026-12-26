@@ -233,6 +233,7 @@ function resize() { R.setSize(innerWidth, innerHeight); camera.aspect = innerWid
 onresize = resize; resize();
 
 $('play').onclick = () => {
+  if (ws && ws.readyState < 2) return; // уже подключаемся
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
   ws.onopen = () => { send({ t:'join', name:$('nick').value, key }); $('join').style.display = 'none'; };
   ws.onmessage = e => {
@@ -511,5 +512,4 @@ box(vm, 5, 5, 14, '#b4532a', 1, -3, 10);
 ball(vm, 3.4, '#d6a077', 0, -1, 1);
 scene.add(camera);
 apply();
-$('play').click(); // сразу в игру
 }

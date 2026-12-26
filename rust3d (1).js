@@ -1,4 +1,4 @@
-// Ржавый остров 3D. Запуск: npm install ws  затем  node rust3d.js
+// Ржавый остров 3D. Запуск: npm install ws  затем  node game.js
 const http = require('http');
 const { WebSocketServer } = require('ws');
 
@@ -7,7 +7,7 @@ const server = http.createServer((q, r) => {
   r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   r.end(PAGE + '<script>(' + client + ')()</script></body></html>');
 });
-const wss = new WebSocketServer({ server, maxPayload: 1024 });
+const wss = new WebSocketServer({ server, maxPayload: 1024, perMessageDeflate: true });
 
 const COST = {
   axe: { wood: 50, stone: 20 }, pick: { wood: 60, stone: 30 },
@@ -131,6 +131,7 @@ wss.on('connection', ws => {
       if (Number.isFinite(m.a)) p.a = m.a;
       p.hold = !!m.hit;
     }
+    if (m.t === 'name') p.name = String(m.name || 'Выживший').slice(0, 14);
     if (m.t === 'sel' && p.has.includes(TOOLS[m.i])) p.sel = m.i;
     if (m.t === 'craft' && TOOLS.includes(m.id) && m.id !== 'rock' && !p.has.includes(m.id) && can(p, m.id)) {
       pay(p, m.id); p.has.push(m.id);
@@ -270,7 +271,7 @@ function move(e) {
   const r = $('stick').getBoundingClientRect();
   let x = (e.clientX - r.left - 60) / 45, y = (e.clientY - r.top - 60) / 45;
   const l = Math.max(1, Math.hypot(x, y)); mx = x / l; my = y / l;
-  ang = Math.atan2(my, mx);
+  if (!cfg.fp) ang = Math.atan2(my, mx);
   $('knob').style.transform = `translate(${mx*38}px,${my*38}px)`;
 }
 function stop(e) {
@@ -285,7 +286,7 @@ $('hit').onpointerdown = e => {
   if (me && me.sel === 3) send({ t:'build', kind }); else hold = true;
 };
 $('hit').onpointerup = $('hit').onpointercancel = () => hold = false;
-setInterval(() => send({ t:'input', x:mx, y:my, a:ang, hit:hold }), 50);
+setInterval(() => { const [x, y] = dir(); send({ t:'input', x, y, a:ang, hit:hold }); }, 50);
 
 const mats = {}, geos = {};
 const mat = c => mats[c] || (mats[c] = new THREE.MeshLambertMaterial({ color: c, flatShading: true }));
@@ -402,16 +403,30 @@ function drawLabel(h, p) {
   tex.needsUpdate = true;
 }
 
-let built = null;
+let built = null, sig = '', last = 0;
 function draw(t) {
   requestAnimationFrame(draw);
   if (!me) return;
-  if (built !== world) { built = world; rebuild(); }
+  const dt = Math.min(.05, (t - last) / 1000); last = t;
+  if (built !== world) {
+    built = world;
+    const next = JSON.stringify([world.res.map(o => o.id),
+      Object.entries(world.floors).map(([k, b]) => k + b.stone),
+      Object.entries(world.walls).map(([k, b]) => k + b.stone)]);
+    if (next !== sig) { sig = next; rebuild(); }
+  }
   for (const p of list) {
     const h = view[p.id] || (view[p.id] = makeHero(p));
-    const moving = Math.hypot(p.x - h.x, p.y - h.y) > 2, step = moving ? Math.sin(t / 90) * .7 : 0;
-    h.x += (p.x - h.x) * .25; h.y += (p.y - h.y) * .25;
-    h.a += Math.atan2(Math.sin(p.a - h.a), Math.cos(p.a - h.a)) * .35;
+    const own = p.id === me.id, walking = own && (mx || my);
+    const moving = walking || Math.hypot(p.x - h.x, p.y - h.y) > 2, step = moving ? Math.sin(t / 90) * .7 : 0;
+    if (walking) {
+      // свой игрок двигается сразу, не дожидаясь ответа сервера
+      const [vx, vy] = dir(); h.x += vx * 180 * dt; h.y += vy * 180 * dt;
+      const d = Math.hypot(p.x - h.x, p.y - h.y);
+      if (d > 60) { h.x += (p.x - h.x) * (1 - 60 / d); h.y += (p.y - h.y) * (1 - 60 / d); }
+    } else { h.x += (p.x - h.x) * .2; h.y += (p.y - h.y) * .2; }
+    const face = own ? ang : p.a;
+    h.a += Math.atan2(Math.sin(face - h.a), Math.cos(face - h.a)) * .35;
     h.root.position.set(h.x, 0, h.y);
     h.body.rotation.y = -h.a;
     if (p.sw !== h.sw) { h.sw = p.sw; h.t = t; }
@@ -427,10 +442,74 @@ function draw(t) {
   if (!self) return;
   ghost.visible = me.sel >= 3;
   ghost.position.set((Math.floor((self.x + Math.cos(ang)*55) / T) + .5) * T, 5, (Math.floor((self.y + Math.sin(ang)*55) / T) + .5) * T);
-  camera.position.set(self.x, 270, self.y + 230);
-  camera.lookAt(self.x, 20, self.y - 20);
+  self.root.visible = !cfg.fp;
+  vm.visible = true; cross.hidden = false;
+  if (cfg.fp) {
+    camera.position.set(self.x, 42, self.y);
+    camera.lookAt(self.x + Math.cos(ang) * 100, 42 - pitch, self.y + Math.sin(ang) * 100);
+    const my_ = list.find(p => p.id === me.id);
+    if (my_ && vmTool.tool !== my_.tool) setTool(vmTool, my_.tool);
+    vm.rotation.x = -Math.sin(Math.max(0, 1 - (t - self.t) / 300) * Math.PI) * .7;
+  } else {
+    vm.visible = false; cross.hidden = true;
+    camera.position.set(self.x, 270, self.y + 230);
+    camera.lookAt(self.x, 20, self.y - 20);
+  }
+  count.textContent = 'Игроков онлайн: ' + list.length;
   R.render(scene, camera);
 }
 requestAnimationFrame(draw);
+const cfg = { fp: true, sens: 5, nick: '', hd: true };
+try { Object.assign(cfg, JSON.parse(localStorage.cfg_ri || '{}')); } catch {}
+let pitch = 0, look = null;
+function dir() {
+  if (!cfg.fp) return [mx, my];
+  const c = Math.cos(ang), n = Math.sin(ang);
+  return [-my * c - mx * n, -my * n + mx * c];
+}
+function add(tag, css, html) {
+  const e = document.createElement(tag);
+  e.className = 'p'; e.style.cssText = css; e.innerHTML = html || '';
+  document.body.insertBefore(e, $('join')); return e;
+}
+const count = add('div', 'top:52px;left:8px');
+const gear = add('button', 'top:8px;right:90px', 'Настройки');
+const panel = add('div', 'top:52px;left:50%;transform:translateX(-50%);width:240px;display:none;z-index:2',
+  '<button id="view"></button><p>Чувствительность</p><input id="sens" type="range" min="1" max="10" style="width:100%">' +
+  '<p>Ник</p><input id="name2" maxlength="14" style="width:100%"><br><br><button id="hd"></button>');
+const cross = add('div', 'left:50%;top:50%;width:6px;height:6px;padding:0;margin:-3px;border-radius:50%;background:#fff;pointer-events:none');
+
+function apply() {
+  $('view').textContent = 'Вид: ' + (cfg.fp ? 'от первого лица' : 'сверху');
+  $('hd').textContent = 'Графика: ' + (cfg.hd ? 'чёткая' : 'быстрая');
+  R.setPixelRatio(cfg.hd ? Math.min(devicePixelRatio, 2) : 1); resize();
+  try { localStorage.cfg_ri = JSON.stringify(cfg); } catch {}
+}
+gear.onclick = () => panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+$('view').onclick = () => { cfg.fp = !cfg.fp; apply(); };
+$('hd').onclick = () => { cfg.hd = !cfg.hd; apply(); };
+$('sens').value = cfg.sens;
+$('sens').oninput = e => { cfg.sens = +e.target.value; apply(); };
+$('name2').value = $('nick').value = cfg.nick;
+$('name2').onchange = e => { cfg.nick = $('nick').value = e.target.value; apply(); send({ t:'name', name:cfg.nick }); };
+
+// обзор свайпом по экрану
+cv.onpointerdown = e => { if (!look) { look = { id:e.pointerId, x:e.clientX, y:e.clientY }; cv.setPointerCapture(e.pointerId); } };
+cv.onpointermove = e => {
+  if (!look || e.pointerId !== look.id || !cfg.fp) return;
+  ang += (e.clientX - look.x) * cfg.sens * .0012;
+  pitch = Math.max(-60, Math.min(90, pitch + (e.clientY - look.y) * cfg.sens * .08));
+  look.x = e.clientX; look.y = e.clientY;
+};
+cv.onpointerup = cv.onpointercancel = e => { if (look && e.pointerId === look.id) look = null; };
+
+// руки и инструмент перед камерой
+const vm = group(camera, 9, -9, -22), vmTool = { hand: group(vm, 0, 0, 0) };
+vmTool.hand.rotation.set(0, Math.PI / 2, .35, 'YXZ');
+vm.scale.setScalar(.7);
+box(vm, 5, 5, 14, '#b4532a', 1, -3, 10);
+ball(vm, 3.4, '#d6a077', 0, -1, 1);
+scene.add(camera);
+apply();
 $('play').click(); // сразу в игру
 }
